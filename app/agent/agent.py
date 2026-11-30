@@ -59,12 +59,14 @@ from app.agent.tools.github.definitions import (
     CREATE_REPOSITORY_DEFINITION,
     LIST_REPOSITORIES_DEFINITION,
     GET_REPOSITORY_DEFINITION,
+    PUBLISH_PROJECT_DEFINITION,
 )
 
 from app.agent.tools.github.tools import (
     github_create_repository,
     github_list_repositories,
     github_get_repository,
+    github_publish_project,
 )
 
 from app.agent.tools.coding.definitions import (
@@ -277,7 +279,6 @@ class MailAgent:
         # PERSISTENT AGENT STATE
         # -------------------------------------------------
 
-        self.state = AgentState()
 
         # Conversation history survives wake-word cycles.
         self.messages = [
@@ -372,13 +373,51 @@ class MailAgent:
         # AGENT LOOP
         # -------------------------------------------------
 
-        while True:
+        # -------------------------------------------------
+        # PLAN / EXECUTE / RE-PLAN LOOP
+        # -------------------------------------------------
+        # Each LLM response can contain multiple tool calls. Nova executes
+        # the whole batch before asking the LLM to reason again. A new LLM
+        # cycle is only needed when the previous batch did not complete the
+        # task or the tool results changed the situation.
+        #
+        # The cycle limit is a safety net, not the normal execution path.
+        # -------------------------------------------------
+        MAX_PLANNING_CYCLES = 20
+
+        planning_cycle = 0
+
+        while planning_cycle < MAX_PLANNING_CYCLES:
+            planning_cycle += 1
+            print(
+                f"[Agent] Planning cycle "
+                f"{planning_cycle}/{MAX_PLANNING_CYCLES}"
+            )
+
             self._trim_messages()
+
+            # Tell the LLM to plan the current batch of actions together.
+            # This instruction is ephemeral and is removed after generation,
+            # so it does not accumulate in persistent conversation history.
+            planning_instruction = {
+                "role": "system",
+                "content": (
+                    "For this planning cycle, decide all tools needed "
+                    "for the current task state before executing them. "
+                    "If multiple independent actions are required, issue "
+                    "their tool calls together in this response. "
+                    "Only use another planning cycle when tool results "
+                    "show that the task is incomplete, failed, or requires "
+                    "new information. Do not repeat a successful tool call."
+                ),
+            }
+            self.messages.append(planning_instruction)
 
             response: LLMResponse = await self.llm_router.generate(
                 messages=self.messages,
                 tools=self.tool_registry.get_definitions(),
             )
+            self.messages.pop()
 
             # -------------------------------------------------
             # NO TOOL CALL
@@ -499,3 +538,8 @@ class MailAgent:
                         "content": tool_content,
                     }
                 )
+
+        return (
+            "I could not complete the task within the maximum planning "
+            "cycles. The task may be partially completed."
+        )

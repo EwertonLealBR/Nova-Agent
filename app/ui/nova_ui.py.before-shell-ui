@@ -1,0 +1,560 @@
+import subprocess
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+from gi.repository import Gtk, GLib
+
+
+class NovaUI:
+
+    def __init__(self):
+        self.app = Gtk.Application(
+            application_id="com.nova.agent.ui"
+        )
+
+        self.app.connect(
+            "activate",
+            self.on_activate,
+        )
+
+        self.window = None
+        self.container = None
+        self.dot = None
+        self.label = None
+
+        self.state = "standby"
+        self.current_text = ""
+
+        self.window_width = 90
+        self.window_height = 34
+
+    # =========================================================
+    # GTK
+    # =========================================================
+
+    def on_activate(self, app):
+
+        self.window = Gtk.ApplicationWindow(
+            application=app
+        )
+
+        self.window.set_title("Nova")
+
+        self.window.set_decorated(False)
+        self.window.set_resizable(False)
+        self.window.set_focusable(False)
+
+        self.build_ui()
+
+        self.window.present()
+
+        # Position only after the window exists.
+        GLib.timeout_add(
+            150,
+            self.position_window,
+        )
+
+        self.apply_state(
+            "standby",
+            "",
+        )
+
+    # =========================================================
+    # UI
+    # =========================================================
+
+    def build_ui(self):
+
+        self.container = Gtk.Box(
+            orientation=Gtk.Orientation.HORIZONTAL,
+            spacing=9,
+        )
+
+        self.container.set_halign(
+            Gtk.Align.CENTER
+        )
+
+        self.container.set_valign(
+            Gtk.Align.CENTER
+        )
+
+        self.container.set_margin_start(14)
+        self.container.set_margin_end(14)
+
+        self.container.set_margin_top(7)
+        self.container.set_margin_bottom(7)
+
+        # -----------------------------------------------------
+        # STATUS DOT
+        # -----------------------------------------------------
+
+        self.dot = Gtk.DrawingArea()
+
+        self.dot.set_content_width(9)
+        self.dot.set_content_height(9)
+
+        self.dot.set_hexpand(False)
+        self.dot.set_vexpand(False)
+
+        self.dot.set_draw_func(
+            self.draw_dot
+        )
+
+        # -----------------------------------------------------
+        # TEXT
+        # -----------------------------------------------------
+
+        self.label = Gtk.Label()
+
+        self.label.set_xalign(0.0)
+        self.label.set_yalign(0.5)
+
+        self.label.set_hexpand(True)
+        self.label.set_vexpand(False)
+
+        self.label.set_single_line_mode(True)
+        self.label.set_wrap(False)
+
+        # -----------------------------------------------------
+        # BUILD
+        # -----------------------------------------------------
+
+        self.container.append(
+            self.dot
+        )
+
+        self.container.append(
+            self.label
+        )
+
+        self.window.set_child(
+            self.container
+        )
+
+        self.load_css()
+
+    # =========================================================
+    # CSS
+    # =========================================================
+
+    def load_css(self):
+
+        provider = Gtk.CssProvider()
+
+        provider.load_from_data(
+            b"""
+            .nova-notch {
+                background: rgba(12, 13, 16, 0.97);
+
+                /*
+                 * Tab-like / half-hex appearance.
+                 * Flat on the outside, rounded toward the screen.
+                 */
+                border-radius: 18px 5px 5px 18px;
+
+                border: 1px solid rgba(255,255,255,0.08);
+
+                padding: 0px;
+            }
+
+            .nova-bar {
+                background: rgba(12, 13, 16, 0.97);
+
+                border-radius: 18px;
+
+                border: 1px solid rgba(255,255,255,0.08);
+
+                padding: 0px;
+            }
+
+            .user-text {
+                color: #62ff91;
+                font-size: 13px;
+                font-weight: 500;
+            }
+
+            .nova-text {
+                color: #f2f2f2;
+                font-size: 13px;
+                font-weight: 500;
+            }
+            """
+        )
+
+        Gtk.StyleContext.add_provider_for_display(
+            self.window.get_display(),
+            provider,
+            Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION,
+        )
+
+    # =========================================================
+    # DOT
+    # =========================================================
+
+    def draw_dot(
+        self,
+        area,
+        cr,
+        width,
+        height,
+    ):
+
+        colors = {
+            "standby": (1.0, 0.12, 0.12),
+            "listening": (0.12, 1.0, 0.38),
+            "working": (1.0, 0.72, 0.05),
+            "completed": (0.20, 0.55, 1.0),
+        }
+
+        r, g, b = colors.get(
+            self.state,
+            (1.0, 1.0, 1.0),
+        )
+
+        cr.set_source_rgb(
+            r,
+            g,
+            b,
+        )
+
+        radius = min(
+            width,
+            height,
+        ) / 2
+
+        cr.arc(
+            width / 2,
+            height / 2,
+            radius,
+            0,
+            6.283185307,
+        )
+
+        cr.fill()
+
+    # =========================================================
+    # WINDOW POSITION
+    # =========================================================
+
+    def position_window(self):
+
+        if self.window is None:
+            return False
+
+        try:
+
+            # Use wmctrl because we're intentionally running
+            # GTK through X11 for predictable positioning.
+            result = subprocess.run(
+                [
+                    "wmctrl",
+                    "-lG",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+            if result.returncode != 0:
+                return False
+
+            nova_line = None
+
+            for line in result.stdout.splitlines():
+
+                if line.rstrip().endswith(" Nova"):
+
+                    parts = line.split()
+
+                    if len(parts) >= 7:
+                        nova_line = parts
+                        break
+
+            if nova_line is None:
+                return True
+
+            window_id = nova_line[0]
+
+            # Find screen geometry.
+            screen_result = subprocess.run(
+                [
+                    "xrandr",
+                    "--current",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+            screen_width = 1920
+
+            for line in screen_result.stdout.splitlines():
+
+                if " connected" in line:
+
+                    geometry_part = line.split()
+
+                    for item in geometry_part:
+
+                        if "x" in item and "+" in item:
+
+                            try:
+                                screen_width = int(
+                                    item.split("x")[0]
+                                )
+                                break
+                            except ValueError:
+                                pass
+
+                    break
+
+            # -------------------------------------------------
+            # TOP RIGHT
+            # -------------------------------------------------
+
+            # Keep away from:
+            # - GNOME top bar
+            # - right screen edge
+            #
+            # The window itself is NOT kept always-on-top.
+
+            right_margin = 24
+            top_margin = 38
+
+            x = (
+                screen_width
+                - self.window_width
+                - right_margin
+            )
+
+            y = top_margin
+
+            subprocess.run(
+                [
+                    "wmctrl",
+                    "-i",
+                    "-r",
+                    window_id,
+                    "-e",
+                    f"0,{x},{y},{self.window_width},{self.window_height}",
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+
+        except Exception as e:
+
+            print(
+                f"⚠️ Nova UI positioning failed: {e}"
+            )
+
+        return False
+
+    # =========================================================
+    # CLEAN TEXT
+    # =========================================================
+
+    @staticmethod
+    def clean_text(text):
+
+        if not text:
+            return ""
+
+        text = str(text)
+
+        # Remove markdown emphasis.
+        text = text.replace("**", "")
+        text = text.replace("__", "")
+        text = text.replace("`", "")
+
+        # Remove markdown headings.
+        text = text.replace("### ", "")
+        text = text.replace("## ", "")
+        text = text.replace("# ", "")
+
+        # Collapse whitespace.
+        text = " ".join(
+            text.split()
+        )
+
+        return text.strip()
+
+    # =========================================================
+    # STATE
+    # =========================================================
+
+    def apply_state(
+        self,
+        state,
+        text="",
+    ):
+
+        if self.container is None:
+            return False
+
+        self.state = state
+
+        text = self.clean_text(text)
+
+        self.current_text = text
+
+        # -----------------------------------------------------
+        # COLLAPSED
+        # -----------------------------------------------------
+
+        if state in (
+            "standby",
+            "working",
+        ):
+
+            self.container.remove_css_class(
+                "nova-bar"
+            )
+
+            self.container.add_css_class(
+                "nova-notch"
+            )
+
+            self.window_width = 82
+            self.window_height = 34
+
+            self.label.set_visible(
+                False
+            )
+
+        # -----------------------------------------------------
+        # EXPANDED
+        # -----------------------------------------------------
+
+        else:
+
+            self.container.remove_css_class(
+                "nova-notch"
+            )
+
+            self.container.add_css_class(
+                "nova-bar"
+            )
+
+            self.window_width = 570
+            self.window_height = 46
+
+            self.label.set_visible(
+                True
+            )
+
+            self.label.set_text(
+                text
+            )
+
+            if state == "listening":
+
+                self.label.remove_css_class(
+                    "nova-text"
+                )
+
+                self.label.add_css_class(
+                    "user-text"
+                )
+
+            elif state == "completed":
+
+                self.label.remove_css_class(
+                    "user-text"
+                )
+
+                self.label.add_css_class(
+                    "nova-text"
+                )
+
+        self.dot.queue_draw()
+
+        # Reposition after size/state change.
+        GLib.timeout_add(
+            20,
+            self.position_window,
+        )
+
+        return False
+
+    # =========================================================
+    # PUBLIC API
+    # =========================================================
+
+    def set_standby(self):
+
+        GLib.idle_add(
+            self.apply_state,
+            "standby",
+            "",
+        )
+
+    def set_listening(
+        self,
+        text="",
+    ):
+
+        GLib.idle_add(
+            self.apply_state,
+            "listening",
+            text,
+        )
+
+    def set_user_text(
+        self,
+        text,
+    ):
+
+        GLib.idle_add(
+            self.apply_state,
+            "listening",
+            text,
+        )
+
+    def set_working(self):
+
+        GLib.idle_add(
+            self.apply_state,
+            "working",
+            "",
+        )
+
+    def set_nova_text(
+        self,
+        text,
+    ):
+
+        GLib.idle_add(
+            self.apply_state,
+            "completed",
+            text,
+        )
+
+    def clear_subtitle(self):
+
+        GLib.idle_add(
+            self.apply_state,
+            "working",
+            "",
+        )
+
+    def set_completed(
+        self,
+        text="",
+    ):
+
+        GLib.idle_add(
+            self.apply_state,
+            "completed",
+            text,
+        )
+
+    # =========================================================
+    # RUN
+    # =========================================================
+
+    def run(self):
+
+        self.app.run()

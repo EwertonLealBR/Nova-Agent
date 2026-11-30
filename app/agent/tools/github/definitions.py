@@ -90,3 +90,43 @@ GET_REPOSITORY_DEFINITION = {
         },
     },
 }
+PUBLISH_PROJECT_DEFINITION = {
+    "type": "function",
+    "function": {
+        "name": "github_publish_project",
+        "description": (
+            "Publish the current project to GitHub. "
+            "First check whether a repository with the given name "
+            "exists under the Nova GitHub account. If it does not "
+            "exist, create it. Then stage changes, commit them, "
+            "configure the remote if necessary, and push the project."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "repo_name": {
+                    "type": "string",
+                    "description": (
+                        "GitHub repository name for the current project."
+                    ),
+                },
+                "commit_message": {
+                    "type": "string",
+                    "description": "Git commit message.",
+                    "default": "Update project",
+                },
+                "private": {
+                    "type": "boolean",
+                    "description": "Whether the repository should be private.",
+                    "default": True,
+                },
+                "description": {
+                    "type": "string",
+                    "description": "Optional repository description.",
+                    "default": "",
+                },
+            },
+            "required": ["repo_name"],
+        },
+    },
+}
